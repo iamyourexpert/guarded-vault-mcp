@@ -111,33 +111,58 @@ def _protected(policy: Policy) -> dict[str, str]:
             if LEVELS.index(level) < most and not key.endswith(".md")}
 
 
-def _present(root: Path) -> tuple[set[str], set[str]]:
-    """Compare keys of all folders, and of the ones that hold a note somewhere below, with the notes themselves."""
-    folders, holding = set(), set()
-    for rel, notes in walk(root):
+class Present(NamedTuple):
+    """Compare keys of what is in the vault now."""
+
+    folders: set[str]           # all of them
+    holding: set[str]           # folders in the settings with a note of their own: one that is not more open than the folder
+    other: set[str]             # names in the settings that hold only notes that are more open, or that a note has (without .md)
+
+
+def _present(policy: Policy) -> Present:
+    """A note in an open folder below a private one does not count for the private one. The agent could make it again after
+    the private folder was renamed, and the new name would then count as nothing special."""
+    rules, out = policy["access.folders"], Present(set(), set(), set())
+    for rel, names in walk(policy["vault.folder"]):
         key = norm_key(rel)
         if key:
-            folders.add(key)
-        if notes:
-            holding.update([*_parents(key), key])
-            holding.update(norm_key(f"{rel}/{n}" if rel else n).removesuffix(".md") for n in notes)
-    return folders, holding
+            out.folders.add(key)
+        above = [k for k in (*_parents(key), key) if k in rules]
+        for name in names:
+            note = norm_key(f"{rel}/{name}" if rel else name)
+            level = rules[note if note in rules else above[-1]][0] if above else ""
+            for k in above:
+                (out.holding if LEVELS.index(level) <= LEVELS.index(rules[k][0]) else out.other).add(k)
+            if note.removesuffix(".md") in rules:
+                out.other.add(note.removesuffix(".md"))
+    return out
 
 
-def _load_seen(policy: Policy) -> Optional[frozenset[str]]:
+class Seen(NamedTuple):
+    folders: frozenset[str]     # that the owner has confirmed, with the protected names in the settings
+    held: frozenset[str]        # protected names that were a folder with notes of its own
+
+
+def _load_seen(policy: Policy) -> Optional[Seen]:
     try:
         data = json.loads((policy["vault.state_folder"] / SEEN_FILE).read_text(encoding="utf-8"))
-        return frozenset(str(x) for x in data["seen"])
+        folders = frozenset(str(x) for x in data["seen"])
+        return Seen(folders, frozenset(str(x) for x in data["held"]) if "held" in data else folders)       # version 0.1.0 did not note it
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError):
-        return frozenset()                      # a broken list: no folder counts as seen
+        return Seen(frozenset(), frozenset(_protected(policy)))         # a broken list: no folder counts as seen
+
+
+def _save(policy: Policy, seen: Seen) -> None:
+    write_private(private_folder(policy["vault.state_folder"]) / SEEN_FILE,
+                  json.dumps({"seen": sorted(seen.folders), "held": sorted(seen.held)}, ensure_ascii=False))
 
 
 def save_seen(policy: Policy) -> None:
     """The folders that exist, and the protected names in the settings: the owner says that they are right."""
-    known = _present(policy["vault.folder"])[0] | set(_protected(policy))
-    write_private(private_folder(policy["vault.state_folder"]) / SEEN_FILE, json.dumps({"seen": sorted(known)}, ensure_ascii=False))
+    now, protected = _present(policy), set(_protected(policy))
+    _save(policy, Seen(frozenset(now.folders | protected), frozenset(now.holding & protected)))
 
 
 def view(policy: Policy) -> View:
@@ -146,12 +171,17 @@ def view(policy: Policy) -> View:
     protected = _protected(policy)
     if not protected:
         return View(policy)
-    holding = _present(policy["vault.folder"])[1]
-    missing = tuple(shown for key, shown in protected.items() if key not in holding)
-    if not missing:
+    now = _present(policy)
+    if now.holding >= set(protected):
         return View(policy)
-    seen = _load_seen(policy) or frozenset()    # without a list, every folder counts as new and stays closed
-    return View(policy, missing, seen, tuple(protected[key] for key in protected if seen and key not in holding and key not in seen))
+    seen = _load_seen(policy) or Seen(frozenset(), frozenset(protected))    # without a list, every folder counts as new and stays closed
+    # A folder can hold only notes that are more open, and "Diary" can mean the note Diary.md. But that does not stand for
+    # private notes that were there before.
+    gone = [key for key in protected if key not in now.holding and (key not in now.other or key in seen.held)]
+    if not gone:
+        return View(policy)
+    return View(policy, tuple(protected[key] for key in gone), seen.folders,
+                tuple(protected[key] for key in gone if seen.folders and key not in seen.folders))
 
 
 def unknown_folder(names: tuple[str, ...]) -> str:
@@ -162,14 +192,20 @@ def unknown_folder(names: tuple[str, ...]) -> str:
 def new_folders(policy: Policy) -> list[str]:
     """Folders that came after the owner last confirmed the list."""
     seen = _load_seen(policy)
-    return [] if seen is None else sorted(_present(policy["vault.folder"])[0] - seen)
+    return [] if seen is None else sorted(_present(policy).folders - seen.folders)
 
 
 def first_start(policy: Policy) -> None:
     """Note which folders exist. A protected folder that was never there is most likely a typing error."""
-    now, first = view(policy), _load_seen(policy) is None
-    missing = now.missing if first else now.unknown
+    seen = _load_seen(policy)
+    if seen is None:
+        now, protected = _present(policy), _protected(policy)
+        missing = tuple(shown for key, shown in protected.items() if key not in now.holding | now.other)
+    else:
+        missing = view(policy).unknown
     if missing:
         raise PolicyError(unknown_folder(missing))
-    if first:
+    if seen is None:
         save_seen(policy)
+    elif added := (_present(policy).holding & set(_protected(policy))) - seen.held:         # notes came, or a line in the settings
+        _save(policy, seen._replace(held=seen.held | added))

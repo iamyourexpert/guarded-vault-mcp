@@ -11,7 +11,12 @@ word placed inside an existing script is a change to that script. The rule:
 This finds text; it does not parse Markdown as Obsidian does. Where the two could differ it takes the
 larger piece, so a wrong guess refuses an edit and never lets a script through. It knows Dataview, Templater, Tasks,
 Excalidraw and a few more plugins that run code or load pictures; another one needs a line here.
-Standard library only.
+
+Three rules stand behind the patterns for one trick each, so that the next trick meets them too:
+
+  * a tag is read as a browser reads it, and each value in it must be text or a place in the vault;
+  * an image whose brackets could be read in two ways counts as remote if a web address follows in its paragraph;
+  * everything is looked at twice, with and without the ">" signs at the start of quoted lines.
 """
 
 from __future__ import annotations
@@ -21,6 +26,8 @@ import re
 from collections import Counter
 from itertools import islice
 from typing import Callable, Iterable, Iterator, Optional
+
+from . import frontmatter as fm
 
 Span = tuple[str, int, int]             # kind, start, end
 Piece = tuple[str, int, int, bool]      # kind, hash and length of the exact text, and whether something keeps it off
@@ -45,11 +52,14 @@ _QUERY_JOIN = re.compile(r"\+(?!\s*(?:\d|dur\(\s*(?:\"\"|\d[\w\s,.]*)\)))|[\])]\
 _BASE_EMBED = re.compile(r"<[a-z/!\"']|!\[|\]\(|//|\b(?:image|html)\s*\(|\b(?:formulas|summaries|image)\b[\"']?\s*:", re.I)
 _DIAGRAM_LOADS = re.compile(r"\bimg\b[\"']?\s*:|themeCSS|\burl\s*\(|@import", re.I)
 _CARD_LOADS = re.compile(r"^(?![ \t>]*[\"']?url[\"']?\s*:)[^\n]*(?://|\\/)|dataviewjs", re.I | re.M)
-_INLINE_QUERY = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[\s>]*=(?!=)|(?P<block>^[ \t>]*(?:```|~~~)[^\n]*\n)?^[ \t>]*=(?!=)", re.M)
+# Before its prefix, Dataview drops what JavaScript calls white space. That is \s and the unseen U+FEFF.
+_INLINE_QUERY = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[\s\ufeff>]*=(?!=)|"
+                           r"(?P<block>^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*(?:```|~~~)[^\n]*\n(?:[ \t>]*+\n)*+)?^(?:[^\S\n]|[\ufeff>]|[-*+][ \t]|\d+[.)][ \t])*=(?!=)", re.M)
 _FENCE_LINE = re.compile(r"\n[ \t>]*(?:```|~~~)")
+_INDENT_END = re.compile(r"\n[ \t>]*\n[ >]{0,3}(?![ \t>\n])")       # indented code goes on after an empty line
 _TASKS_CODE = re.compile(r"by[\s\\>]+function|\{\{", re.I)     # {{...}} can expand to "by function"
-_INLINE_JS = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[\s>]*\$="
-                        r"|(?:^[ \t>]*(?:```|~~~)[^\n]*\n)?^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*\$=", re.M)
+_INLINE_JS = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[\s\ufeff>]*\$="
+                        r"|(?:^[ \t>]*(?:```|~~~)[^\n]*\n)?^(?:[^\S\n]|[\ufeff>]|[-*+][ \t]|\d+[.)][ \t])*\$=", re.M)
 _BLANK_LINE = re.compile(r"\n[ \t>]*\n")
 _KEY_NAMES = r"(?:excalidraw-onload-script|TQ_extra_instructions)\b[^\n]*(?:\n[ \t:]+[^\n]*)*"
 _KEYS = re.compile(r"^[ \t]*[\"']?" + _KEY_NAMES, re.I | re.M)
@@ -72,10 +82,39 @@ _CSS_SAFE = frozenset("""rgb rgba hsl hsla hwb lab lch oklab oklch color color-m
 _HTML_CODE = re.compile(r"<\s*code\b", re.I)
 _REMOTE_TAG = re.compile(r"<\s*(?:img|image|iframe|frame|video|audio|source|track|embed|object|link|base|input)\b", re.I)
 _TAG_REST = re.compile(r"(?:\"[^\"]*\"|'[^']*'|[^'\">])*>")
+_CODE_END = re.compile(r"</code\b[^<>]*>?", re.I)
+_NEW_BLOCK = re.compile(r"\n[ \t>]*(?:\n|(?:```|~~~)[^\n]*\n)")
+_ANY_TAG = re.compile(r"<[a-z/!?]", re.I)
+_NORMAL_TAG = re.compile(r"<[a-z/!?](?:\n[ \t>]*+|[^<>\"'\n]|\"[^\"<>]*+\"|'[^'<>]*+')*+>", re.I)
+# "$" and "=" that come together when something unseen between them goes. It counts anywhere after a code tag.
+_SPLIT_JS = re.compile(r"(?:\$|&#0*36(?!\d);?|&#x0*24(?![\da-f]);?|&dollar;)(?:[*_~\\`\[\]!]|%%[^%\n]*+%%)*+"
+                       r"(?:=|&#0*61(?!\d);?|&#x0*3d(?![\da-f]);?|&equals;|<[a-z/!?]|(?<=\])[(])", re.I)
 _TAG_MOST = 1000            # characters; a longer tag is treated as remote
+_UNSEEN = re.compile(r"\A[\s\ufeff]*")
 _BRACKET = re.compile(r"\\.|!\[\[|!\[|\[|\]|\n[ \t>]*\n", re.S)
-_ADDRESS = re.compile(r"\(\s*<?([^\s>)]{0,200})")
-_REF_DEF = re.compile(r"\]:\s*<?([^\s>]{1,200})")
+_ADDRESS = re.compile(r"\(\s*<?\s*([^\s>)]{0,200})")
+_REF_DEF = re.compile(r"\]:(?=\s*<?\s*([^\s>]{1,200}))")       # only looks ahead, or an empty one would hide the next one
+# An address between brackets that every program reads the same way, and one that at least holds no bracket that could count.
+_CLEAN_ADDRESS = re.compile(r"\(\s*(?:<[^<>\n\\]*+>|[^\s<>()\[\]\\`]++)?(?:\s++(?:\"[^\"\\]*+\"|'[^'\\]*+'))?\s*+\)")
+_WHOLE_ADDRESS = re.compile(r"\((?:[^()\[\]\\`<]|<[^<>\[\]\n]*+>|\([^()\[\]\\`<]*+\))*+\)")
+_QUOTED_LINE = re.compile(r"^[ \t]*>[ \t>]*", re.M)
+_EMBED = re.compile(r"!\[\[(?:(?!%%)[^\[\]`<$\n])*\]\]")       # of a file in the vault, with nothing odd in its name
+# Code, a formula, a comment or a tag can hold a bracket that does not count.
+_ODD = re.compile(r"[`$\\]|%%|<[a-z/!?]", re.I)
+# A tag from "<" to ">", as the HTML standard reads it. White space is only this in HTML, so not \s.
+_W = r" \t\n\r\f"
+_ATTRIBUTE = (rf"(?P<name>=[^{_W}/>=]*+|[^{_W}/>=]++)"
+              rf"(?:[{_W}]*+=[{_W}]*+(?:\"(?P<double>[^\"]*+)\"|'(?P<single>[^']*+)'|(?=>)|(?P<bare>[^{_W}>\"'][^{_W}>]*+))|(?![{_W}]*+=))")
+_ATTRIBUTES = re.compile(_ATTRIBUTE)
+_OPEN_TAG = re.compile(rf"<(?P<tag>[a-z][^{_W}/>]*+)(?P<rest>(?:[{_W}/]++|{re.sub('[?]P<[a-z]+>', '?:', _ATTRIBUTE)})*+)>", re.I)
+_TAG_OVER_LINES = frozenset({"pre", "textarea"})        # an empty line does not end these
+# Values that are only text, or a drawing. In every other attribute, a web address or a CSS call counts as something that loads.
+_TEXT_VALUES = frozenset("title alt class id name value label summary placeholder datetime lang d points transform viewbox".split())
+_SCRIPT_ADDRESS = re.compile(r"(?:javascript|vbscript|data):")
+# Commands of MathJax that take CSS or attributes, or load more commands.
+_FORMULA = re.compile(r"\\(?:(?:style|mmlToken|require|includegraphics|html[A-Z][a-z]+)(?![A-Za-z])"
+                      r"|bbox(?![A-Za-z])(?!\s*(?:\{|\[[\w\s,.:#-]*\])))[^$]{0,500}")
+_PICTURE_NAME = re.compile(r"(?<![\w-])(?:cover|banner|image|img|thumbnail|poster|photo|picture)", re.I)
 
 
 def _char(code: str) -> str:
@@ -89,7 +128,8 @@ def _decoded(text: str) -> str:
 
 
 def _remote(address: str) -> bool:
-    a = re.sub(r"[\t\n\r]", "", html.unescape(address)).strip(" ".join(map(chr, range(33)))).lower()     # a browser drops these too
+    a = re.sub(r"[\t\n\r]", "", html.unescape(address)).lower()                          # a browser drops these too, and what is
+    a = re.sub(r"\A[\x00-\x20\s\ufeff\u200b-\u200f\u2028-\u202e\u2060-\u206f]+", "", a)      # not seen in front
     # A backslash is an escape in Markdown and a slash in an address, so try both.
     return any(x.startswith("//") or re.match(r"(?!data:image/(?!svg))[a-z][a-z0-9+.-]*:", x)
                for x in (a.replace("\\", "/"), re.sub(r"\\(?=[^\w\s])", "", a)))
@@ -185,28 +225,76 @@ def _inline_js(text: str) -> Iterator[Span]:
 
 
 def _inline_queries(text: str) -> Iterator[Span]:
-    pos = 0
+    pos = block_end = 0
     while m := _INLINE_QUERY.search(text, pos):
-        closing = re.compile(rf"(?<!`){m['ticks']}(?!`)") if m["ticks"] else _FENCE_LINE if m["block"] else _BLANK_LINE
+        closing = re.compile(rf"(?<!`){m['ticks']}(?!`)") if m["ticks"] else _FENCE_LINE if m["block"] else _INDENT_END
         stop = closing.search(text, m.end())
         end = stop.start() if stop else len(text)
         if m["ticks"] and len(m["ticks"]) < 3 and (blank := _BLANK_LINE.search(text, m.end(), end)):
             end = blank.start()
         if _query_embeds(text[m.end():end]):
             yield "query_embed", m.start(), end
+        elif m["ticks"] and len(m["ticks"]) > 2 and m.start() >= block_end and _MARKERS.match(
+                text[max(text.rfind("\n", 0, m.start()) + 1, m.start() - _TAG_MOST):m.start()]):
+            fence = _FENCE_LINE.search(text, m.end())       # it can also be a code block, and that ends at a line. Once for each block
+            block_end = fence.start() if fence else len(text)
+            if _query_embeds(text[m.end():block_end]):
+                yield "query_embed", m.start(), block_end
         pos = m.end() if m["ticks"] else max(end, m.end())     # a later line of the same block was in this piece
 
 
 def _html_code(text: str) -> Iterator[Span]:
-    for kind, start, end in _spans(text, _HTML_CODE, r"</\s*code\s*>", "inline_js"):
+    for kind, start, end in _spans(text, _HTML_CODE, r"</code[ \t\n\f]*>", "inline_js"):
         piece = text[start:end]
-        tag = html.unescape(piece.split(">", 1)[0])
-        shown = html.unescape(re.sub(r"<[^<>]*>", "", piece))
-        if shown.strip().startswith("=") and _query_embeds(shown.strip()[1:]):
-            yield "query_embed", start, end
-        if (re.search(r"dataview|tasks|language-(?:base|mermaid)", tag, re.I) or re.sub(r"[\s\\*_~=]", "", shown).startswith("$")
-                or "<" in shown and "$" in shown):
-            yield kind, start, end
+        bare = _QUOTED_LINE.sub("", piece)
+        for found in sorted({k for p in {piece, bare} for k in _code_kinds(p)}):
+            yield found, start, end
+    first = _HTML_CODE.search(text)
+    if first:
+        yield from _odd_html_code(text, first.start())
+
+
+def _code_kinds(piece: str) -> Iterator[str]:
+    """What a program can make of one code tag with its content."""
+    tag = html.unescape(piece.split(">", 1)[0])
+    shown = html.unescape(re.sub(r"<[^<>]*>", "", piece))
+    whole = _OPEN_TAG.match(piece)
+    inner = html.unescape(re.sub(r"</code[ \t\n\f]*>\Z", "", piece[whole.end() if whole else 1:], flags=re.I))
+    for content in (shown, inner):
+        for text in {content, re.sub(r"[\\*_~`]", "", content)}:       # Markdown takes these away
+            if "<" in text:                 # part of it may be unseen, so the prefix can stand anywhere
+                query = re.sub(r"<[^<>]*>", "", text).partition("=")[2]
+            else:
+                query = _UNSEEN.sub("", text, count=1)
+                query = query[1:] if query.startswith("=") else ""
+            if query and _query_embeds(query):
+                yield "query_embed"
+    if (re.search(r"dataview|tasks|language-(?:base|mermaid)", tag, re.I) or re.sub(r"[\s\\*_~=]", "", shown).startswith("$")
+            or "<" in shown and "$" in shown or "=" in inner.partition("$")[2]):
+        yield "inline_js"
+
+
+def _odd_html_code(text: str, first: int) -> Iterator[Span]:
+    """Code tags that programs may close at another place than `_spans` does. An open one goes on in the paragraphs after it."""
+    for m in _SPLIT_JS.finditer(text, first):
+        yield "inline_js", text.rfind("\n", 0, m.start()) + 1, m.end()
+    last_equals, done = text.rfind("="), first
+    for m in _HTML_CODE.finditer(text, first):
+        if m.start() < done:
+            continue
+        closing = _CODE_END.search(text, m.end())
+        done = closing.end() if closing else len(text)
+        odd = next((t for t in _ANY_TAG.finditer(text, m.start(), done) if not _NORMAL_TAG.match(text, t.start())), None)
+        odd = odd or _HTML_CODE.search(text, m.end(), done)             # one in another
+        if odd and m.start() < last_equals:
+            blank = _BLANK_LINE.search(text, odd.start())
+            yield "inline_js", m.start(), blank.start() if blank else len(text)
+        for blank in _NEW_BLOCK.finditer(text, m.end(), done):
+            if re.match(r"(?:[\s\ufeff>\\*_~`]|<[^<>]*>)*(?:=|&)", text[blank.end():blank.end() + _TAG_MOST]):
+                query = re.sub(r"<[^<>]*>", "", html.unescape(text[blank.end():done])).partition("=")[2]
+                if _query_embeds(query):
+                    yield "query_embed", blank.end(), done
+                break                       # this was all the rest
 
 
 def _off(text: str) -> list[tuple[int, int]]:
@@ -268,14 +356,95 @@ def _images(text: str) -> Iterator[str]:
             if token == "![[":
                 opened.append((False, m.start() + 2))
         elif token == "]":
+            unclear = not opened
             image, start = opened.pop() if opened else (loose is not None, loose)
             address = _ADDRESS.match(text, m.end())
             if image and address and _remote(address[1]):
                 yield text[start:address.end()]
-            elif image and not address:
-                loose = start
-                if defs and not text.startswith("![[", start):
+                loose = address.end() if unclear else loose         # each part once, or a long line would take all memory
+            elif image and not _CLEAN_ADDRESS.match(text, m.end()):
+                loose = loose if address else start
+                if defs and (not _EMBED.match(text, start) or text.startswith("[", m.end())):       # ![[a]][r] is an image elsewhere
                     yield text[start:m.end()] + defs
+                    loose = m.end() if unclear else loose
+
+
+def _unclear_images(text: str) -> Iterator[str]:
+    """An image whose closing bracket this module cannot be sure of, with a web address after it in the same paragraph."""
+    defs = "".join(sorted({m[1] for m in _REF_DEF.finditer(text) if _remote(m[1])}))
+    start = 0
+    for end in [*(m.start() for m in _BLANK_LINE.finditer(text)), len(text)]:
+        opened: list[tuple[bool, int]] = []
+        unclear: list[int] = []
+        last = 0                                # the end of the last link or image with a web address
+        for m in _BRACKET.finditer(text, start, end):
+            if m[0] in ("![", "[", "![["):
+                if m[0] == "![[" and not _EMBED.match(text, m.start()):
+                    unclear.append(m.start())
+                opened.append((m[0] == "![", m.start()))
+                if m[0] == "![[":
+                    opened.append((False, m.start() + 2))
+            elif m[0] == "]":
+                image, at = opened.pop() if opened else (False, 0)
+                if image and _ODD.search(text, at, m.start()):
+                    unclear.append(at)
+                address = _ADDRESS.match(text, m.end())
+                if address and not _WHOLE_ADDRESS.match(text, m.end(), end):
+                    unclear += [at for inner, at in opened if inner]
+                if address and _remote(address[1]):
+                    last = address.end()
+        unclear += [at for image, at in opened if image]
+        for at in sorted(unclear):
+            if at < last or defs:
+                yield f"{text[at:max(at + 3, last)]} {defs}" if at < last else f"{text[at:end]} {defs}"
+                break                           # one is enough to refuse, and the text from here on is in it
+        start = end
+
+
+def _value_loads(tag: str, name: str, value: str) -> bool:
+    """An attribute with something else than text or a place in the vault."""
+    if name.startswith("on") and len(name) > 4:
+        return True
+    if name in _TEXT_VALUES or name.startswith(("aria-", "xmlns")) or ":" in name and not name.startswith(("xlink:", "xml:")):
+        return False
+    value = html.unescape(value)
+    if name.startswith("data-"):
+        return "//" in re.sub(r"[\t\n\r]", "", value)
+    if name.removeprefix("xlink:") in ("href", "cite") and tag in ("a", "area", "blockquote", "q"):      # opens only with a click
+        return bool(_SCRIPT_ADDRESS.match(re.sub(r"[\x00-\x20]", "", value).lower()))
+    plain = _CSS_ESCAPE.sub(lambda m: _char(m[1]) if m[1] else m[2] or "", value)
+    if any(m[1].lower() not in _CSS_SAFE for m in _CSS_CALL.finditer(plain)):
+        return True
+    if name == "style":
+        return False
+    joined = re.sub(r"[\t\n\r]", "", value)
+    return "//" in joined or any(map(_remote, (value, *re.split(r"[\s,;]+", value), *re.split(r"[\s,;]+", joined))))
+
+
+def _tag_values(text: str) -> Iterator[str]:
+    """Tags with a value that can load something, and tags that cannot be read to their end."""
+    blanks, n, closes, known = [m.start() for m in _BLANK_LINE.finditer(text)], 0, False, -1
+    for m in _TAG_START.finditer(text):
+        at = m.start()
+        whole = _OPEN_TAG.match(text, at, at + _TAG_MOST)
+        if whole:
+            tag, rest = whole["tag"].lower(), whole["rest"]
+            if "=" in rest and (_BLANK_LINE.search(rest) or re.search(r"[:(&\\/]|\bon", rest, re.I) and any(
+                    _value_loads(tag, a["name"].lower(), a["double"] or a["single"] or a["bare"] or "") for a in _ATTRIBUTES.finditer(rest))):
+                yield whole[0]
+            continue
+        while n < len(blanks) and blanks[n] <= at:
+            n += 1
+        end = blanks[n] if n < len(blanks) else len(text)
+        if re.split(r"[\s/>]", text[at + 1:at + 12], maxsplit=1)[0].lower() in _TAG_OVER_LINES:
+            end, known = len(text), -1
+        if end - at < _TAG_MOST and end < len(text) or at + _TAG_MOST >= len(text):
+            continue                            # it is never closed, so it is no tag
+        if known != end:                        # once for each paragraph
+            known, close = end, text.rfind(">", at, end)
+            closes = close > 0 and "=" in text[at:close]
+        if closes:
+            yield text[at:end]
 
 
 def _css_loads(tag: str) -> bool:
@@ -295,7 +464,7 @@ def _tags(text: str) -> Iterator[str]:
             done = stop.end() if stop else len(text)
             yield text[m.start():done]
             continue
-        window = text[m.end():m.end() + _TAG_MOST]
+        window = _BLANK_LINE.split(text[m.end():m.end() + _TAG_MOST], maxsplit=1)[0]         # or a later edit would count as a change of it
         rest = _TAG_REST.match(window) if ">" in window else None
         tag = rest[0] if rest else window
         if ("(" in tag or "\\" in tag or "&" in tag) and _css_loads(tag):
@@ -305,6 +474,10 @@ def _tags(text: str) -> Iterator[str]:
 def remote_embeds(text: str) -> Counter[str]:
     text = _plain(text)
     found = _loads(text)
+    bare = _QUOTED_LINE.sub("", text)
+    if bare != text:
+        found |= _loads(bare)
+    found.update(f"property {name}: {value}" for name, value in fm.nodes(text) if _PICTURE_NAME.search(name) and _web_value(value))
     head = _HEAD.match(text)
     if head:
         plain = _decoded(head[0])
@@ -316,10 +489,16 @@ def remote_embeds(text: str) -> Counter[str]:
     return found
 
 
+def _web_value(value: str) -> bool:
+    return "//" in value or any(map(_remote, (value, *value.split())))
+
+
 def _loads(text: str) -> Counter[str]:
-    found: Counter[str] = Counter([*_images(text), *_tags(text)])
+    found: Counter[str] = Counter([*_images(text), *_unclear_images(text), *_tags(text), *_tag_values(text)])
+    if text.count("$") > 1:
+        found.update(m[0] for m in _FORMULA.finditer(text))
     for m in _REMOTE_TAG.finditer(text):
-        window = text[m.end():m.end() + _TAG_MOST]
+        window = _BLANK_LINE.split(text[m.end():m.end() + _TAG_MOST], maxsplit=1)[0]
         rest = _TAG_REST.match(window)
         tag = rest[0] if rest else window
         if not rest or re.search(r"//|\\|&|url\(|=\s*[\"']?\s*(?!data:image/(?!svg))[a-z][a-z0-9+.-]*:", tag, re.I):

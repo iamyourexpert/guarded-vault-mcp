@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1
+
+Security fixes. Everyone should update.
+
+- Images that load from the web are refused in more forms: brackets inside code or a link, references, quoted lines, `srcset`,
+  long or odd HTML tags, formulas, and properties with an alias or a long key.
+- Dataview code is refused if an unseen character, or HTML, stands in front of it or inside it.
+- A password on the line after the word `Password:` is also found in a note with Windows line ends.
+- A private mark (`no_ai`, `ai_access`, `classification`) also counts in properties that are not plain YAML.
+- The agent cannot write new properties that are not plain YAML. It gets a message that says what to change.
+- If you rename a private folder, a note with the old name, or an open folder inside it, no longer opens the new name.
+
+After the update, `check` can say that a protected folder is gone or holds no notes, although you renamed nothing. That happens if
+the folder holds only notes that the agent may read. Then run `guarded-vault-mcp check --confirm-folders`.
+
 ## 0.1.0
 
 First public version, a beta.
