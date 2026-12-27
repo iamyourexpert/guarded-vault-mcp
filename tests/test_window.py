@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import Base
+from helpers import Base, write
 
 from guarded_vault_mcp import server, window
 from guarded_vault_mcp.question import change, to_write
@@ -77,10 +77,10 @@ class InAnApp(Base):
 
     def test_the_note_changes_while_the_window_is_open(self):
         def said():
-            (self.root / ALPHA).write_text("# Alpha\n\nnever sell the old car\n", encoding="utf-8")
+            write(self.root, ALPHA, "# Alpha\n\nnever sell the old car\n")
             return "yes"
         for mode in self.MODES:
-            (self.root / ALPHA).write_text("# Alpha\n\nold\n", encoding="utf-8")
+            write(self.root, ALPHA, "# Alpha\n\nold\n")
             result, _, _ = self.call("patch_note", {**self.edit(), "patch": {"replace": [{"old_text": "old", "new_text": "new"}]}}, said, mode)
             self.assertIn("changed while the owner was asked", result.content[0].text)
             self.assertEqual(self.text(ALPHA), "# Alpha\n\nnever sell the old car\n")
