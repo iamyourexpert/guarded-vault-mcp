@@ -39,6 +39,7 @@ _PATCH_FLAGS = ("create_missing", "remove_subsections")
 _PATCH_USAGE = ('patch must be an object with one or more of: "frontmatter": {name: value}, "sections": {heading: new text}, '
                 '"append": {heading: text to add}, "replace": [{"old_text": ..., "new_text": ...}]; and optionally '
                 '"create_missing": true, "remove_subsections": true')
+_ALL = 10**9                # characters: as many as the settings say
 _AUDIT_MOST = 5_000_000     # bytes, then the log moves to .1
 
 
@@ -106,6 +107,7 @@ class Vault:
         self._lock = threading.RLock()
         self._reads: dict[str, tuple[str, float]] = {}      # note: hash and time of the last read
         self._planning, self._approved = False, ""          # for the call that runs now
+        self._room = _ALL
         self.p = source()
         self.view = access.view(self.p)
         self._careful_until = self._careful_saved = self._load_caution()
@@ -199,10 +201,11 @@ class Vault:
         if self._approved not in (asked.code, *also):
             raise Refused("stale", "the note or the settings changed while the owner was asked; nothing was done, so try again")
 
-    def plan(self, tool: str, args: dict[str, Any], *, again: bool = False) -> Optional[question.Question]:
-        """All checks of a call without doing it. Gives the question for the owner, or None if there is nothing to ask."""
+    def plan(self, tool: str, args: dict[str, Any], *, again: bool = False, room: int = _ALL) -> Optional[question.Question]:
+        """All checks of a call without doing it. Gives the question for the owner, or None if there is nothing to ask. `room`: the
+        characters of a change that fit in the place where the owner is asked."""
         with self._lock:
-            self._planning = True
+            self._planning, self._room = True, room
             try:
                 getattr(self, tool)(**args)
                 return None
@@ -212,16 +215,16 @@ class Vault:
                     self._audit(tool, "asked", "", args.get("path") or "")
                 return asked
             finally:
-                self._planning = False
+                self._planning, self._room = False, _ALL
 
-    def do(self, tool: str, args: dict[str, Any], approved: str = "") -> Any:
-        """Make the call. `approved` is the code of the question that the owner said yes to."""
+    def do(self, tool: str, args: dict[str, Any], approved: str = "", *, room: int = _ALL) -> Any:
+        """Make the call. `approved` is the code of the question that the owner said yes to, and `room` as in plan()."""
         with self._lock:
-            self._approved = approved
+            self._approved, self._room = approved, room
             try:
                 return getattr(self, tool)(**args)
             finally:
-                self._approved = ""
+                self._approved, self._room = "", _ALL
 
     def not_approved(self, tool: str, args: dict[str, Any], reason: str) -> None:
         """The answer was not a yes. It counts as a write, so that an agent cannot ask until somebody gives in."""
@@ -564,7 +567,7 @@ class Vault:
             self._count(tool, only_check=True)
             lines = show or question.change(before, after, headings=not self._hidden(before))
             levels = list(question.WEB)
-            asked, *stronger = (question.to_write(tool, rel, lines, self.p["approval.show_characters"], web=w, new=create and tool != "create_note")
+            asked, *stronger = (question.to_write(tool, rel, lines, min(self.p["approval.show_characters"], self._room), web=w, new=create and tool != "create_note")
                                 for w in levels[levels.index(careful):])
             self._approve(asked, *(q.code for q in stronger))       # the caution may have ended while the owner was reading
             seen = asked.whole

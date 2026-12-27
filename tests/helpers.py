@@ -94,6 +94,7 @@ class Base(unittest.TestCase):
         self.settings.setdefault("web_caution", {}).setdefault("always", False)
         self.settings["web_caution"].setdefault("still_allowed_tools", ["capture"])
         self.settings.setdefault("approval", {}).setdefault("no_question_in", [])
+        self.settings["approval"].setdefault("window", False)          # a test must not open a window and wait
         (self.tmp / "policy.yaml").write_text(yaml.safe_dump(self.settings, allow_unicode=True), encoding="utf-8")
 
     def start(self) -> core.Vault:

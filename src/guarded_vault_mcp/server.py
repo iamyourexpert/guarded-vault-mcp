@@ -7,7 +7,7 @@ from typing import Annotated, Any, Optional, get_type_hints
 
 from pydantic import BaseModel
 
-from . import core
+from . import core, window
 from .question import Question
 
 
@@ -36,6 +36,11 @@ def _can_ask(ctx: Any) -> bool:
     return can is not None and (can.form is not None or can.url is None)
 
 
+def _window(vault: core.Vault, ctx: Any) -> bool:
+    """The app cannot show a question, but this server can, on the screen of the owner."""
+    return not _can_ask(ctx) and vault.p["approval.window"] and window.possible()
+
+
 def build(vault: core.Vault):
     from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
     from mcp.server.mcpserver import Context, MCPServer
@@ -60,30 +65,44 @@ def build(vault: core.Vault):
 
         def plan(ctx, **args):
             try:
-                return vault.plan(name, args, again=ctx.request_state is not None)
+                return vault.plan(name, args, again=ctx.request_state is not None,
+                                  room=window.ROOM if _window(vault, ctx) else core._ALL)
             except core.Refused as r:
                 raise refuse(r.message) from None
 
         def ask(ctx, question, **args):
             if question is None:
                 return None
+            if _window(vault, ctx):
+                return None                                     # `call` asks
             if not _can_ask(ctx):
-                vault.not_approved(name, args, "cannot_ask")
-                cannot = "the owner must approve this, and this app cannot show the question, so nothing was done. "
-                options = ([f"actions.{name} to allow"] if p[f"actions.{name}"] == "ask" else []) + (
-                    ["web_caution.always to off"] if question.web == "may" else [])
-                raise refuse(cannot + (f"The reason: {vault._why_careful(question.web)}. " if question.web else "") + (
-                    f"If the app itself asks before it uses a tool, the owner can set {' and '.join(options)}" if options else ""))
+                raise no_way(question, args)
             return Elicit(question.text, Yes)
 
-        def call(question, answer, **args):
-            if question is not None and not isinstance(answer, AcceptedElicitation):
-                said_no = answer.action == "decline"
+        def no_way(question, args) -> ToolError:
+            vault.not_approved(name, args, "cannot_ask")
+            cannot = "the owner must approve this, and this app cannot show the question, so nothing was done. "
+            options = ([f"actions.{name} to allow"] if p[f"actions.{name}"] == "ask" else []) + (
+                ["web_caution.always to off"] if question.web == "may" else [])
+            return refuse(cannot + (f"The reason: {vault._why_careful(question.web)}. " if question.web else "") + (
+                f"If the app itself asks before it uses a tool, the owner can set {' and '.join(options)}" if options else ""))
+
+        def call(ctx, question, answer, **args):
+            room = core._ALL
+            if question is not None and _window(vault, ctx):
+                room, said = window.ROOM, window.ask(question.text)
+                if said is None:
+                    raise no_way(question, args)
+                yes, said_no = said == "yes", said == "no"
+            else:
+                yes = question is None or isinstance(answer, AcceptedElicitation)
+                said_no = not yes and answer is not None and answer.action == "decline"
+            if not yes:
                 vault.not_approved(name, args, "declined" if said_no else "no_answer")
                 raise refuse("the owner said no. Do not try it again unless they ask for it" if said_no
                              else "the owner did not answer, so nothing was done")
             try:
-                return vault.do(name, args, question.code if question else "")
+                return vault.do(name, args, question.code if question else "", room=room)
             except core.Refused as r:
                 raise refuse(r.message) from None
 
@@ -98,7 +117,7 @@ def build(vault: core.Vault):
         shape(plan, {"ctx": Context}, Optional[Question])
         planned = Annotated[Any, Resolve(plan)]
         shape(ask, {"ctx": Context, "question": planned}, Optional[Elicit[Yes]])
-        shape(call, {"question": planned, "answer": Annotated[ElicitationResult[Yes], Resolve(ask)]}, hints["return"])
+        shape(call, {"ctx": Context, "question": planned, "answer": Annotated[ElicitationResult[Yes], Resolve(ask)]}, hints["return"])
         free = ", ".join(f"{f}/" for f in p["approval.no_question_in"]) if name in ("create_note", "patch_note", "set_properties") else ""
         asks = " The owner is asked to approve each call" + (f", except in {free}." if free else ".") if p[f"actions.{name}"] == "ask" else ""
         server.tool(name=name, description=description + asks, annotations=ToolAnnotations(

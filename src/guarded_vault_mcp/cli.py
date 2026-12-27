@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import __version__, access, core, daily_template, setup
+from . import __version__, access, core, daily_template, setup, window
 from .frontmatter import norm_key
 from .policy import ENV, Policy, PolicyError, PolicyFile
 from .privacy import find_secret
@@ -58,7 +58,9 @@ def _report(p: Policy) -> list[str]:
         free = [f"{f}/" for f in p["approval.no_question_in"] if view.level(f + "/x.md").name == "write"]
         if free and p["write.enabled"]:
             out += [f"  In {', '.join(free)} the agent creates and changes notes without a question. See approval.no_question_in."]
-        out += ["  To ask you, the server needs an app that can show its question. In another app these tools do nothing."]
+        out += ["  Your app shows you the question. If it cannot, a window on your screen asks you."
+                if p["approval.window"] and window.possible() else
+                "  To ask you, the server needs an app that can show its question. In another app these tools do nothing."]
 
     if p["web_caution.enabled"]:
         out += ["", "Text from the web"] + ([

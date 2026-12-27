@@ -25,8 +25,8 @@ access:
   # property: ai_access
 
 # For each tool: allow, ask (you approve each call) or block (the agent does not get the tool). Access levels still count:
-# "allow" does not open a folder. With ask, your app shows you the change before it is made. An app that cannot show such a
-# question gets a refusal. Use allow if your app itself asks before it uses a tool.
+# "allow" does not open a folder. With ask, your app shows you the change before it is made. If the app cannot show
+# such a question, a window on your screen asks you (approval.window).
 actions:
   # read_note: allow
   # daily_note: allow
@@ -41,6 +41,7 @@ actions:
 approval:
   # show_characters: 3000         # the most text of a change in one question; the question says if there is more. Claude's chat
                                   # shows about 4000 characters for the whole question, so do not set it higher for that app
+  # window: on                    # a window with Yes and No, if the app cannot ask. On a Mac and on Windows. off: then the call is refused
   # no_question_in: [Agent/]      # here "ask" does not count, if the agent may write there. [] to be asked everywhere
 
 write:

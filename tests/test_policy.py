@@ -24,6 +24,7 @@ GOOD_AND_BAD = {
     "access.property": (["ai"], ["", 1]),
     **{f"actions.{tool}": (["allow", "ask", "block"], ["Ask", True, None, "", "never"]) for tool in ACTIONS},
     "approval.show_characters": ([200], [0, "all", None]),
+    "approval.window": ([True, False], ["on"]),
     "approval.no_question_in": ([[], ["A/"]], ["A/", ["*"]]),
     "write.enabled": ([True, False], ["on", 1, None]),
     "write.if_note_changed": (["merge", "refuse"], ["yes", True]),

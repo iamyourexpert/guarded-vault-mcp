@@ -173,6 +173,7 @@ OPTIONS: dict[str, tuple[Any, Check]] = {
     "access.property": ("ai_access", _line),
     **{f"actions.{tool}": (default, _one_of("allow", "ask", "block")) for tool, default in ACTIONS.items()},
     "approval.show_characters": (3000, _whole(200)),
+    "approval.window": (True, _switch),
     "approval.no_question_in": (["Agent/"], _lines(vault_path)),
     "write.enabled": (False, _switch),
     "write.if_note_changed": ("merge", _one_of("merge", "refuse")),

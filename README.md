@@ -64,7 +64,7 @@ A saved change counts from the next call. If a change adds or removes a tool, re
 
 ## When the agent asks you first
 
-With `ask` under `actions`, your app shows you the change before the server makes it: which note, which lines go, and which
+With `ask` under `actions`, you see the change before the server makes it: which note, which lines go, and which
 lines are new. For example:
 
 > The agent wants to change this note: ►Projects/Alpha.md◄. Only the text between ► and ◄ comes from the agent or your note;
@@ -82,8 +82,13 @@ In the agent's own folder, `Agent/`, `ask` does not count. The agent can create 
 the folder has the level `write`. If you keep your own notes in a folder with that name, or want to be asked there too, set
 `approval.no_question_in: []`.
 
-The server cannot show a question itself. It asks through your app (MCP calls this "elicitation"), and some apps cannot do
-that. Then the tool does nothing, and the agent is told why. There are two ways on:
+The server asks through your app (MCP calls this "elicitation"). Some apps cannot show such a question; Claude Desktop is one of
+them. Then the server opens a window of its own on your screen, with the same text and the buttons No and Yes. The agent cannot
+see this window or answer for you. It closes after 90 seconds, and without an answer nothing is changed. A window shows
+at most 1,000 characters of a change, and says if there is more. To switch it off, set `approval.window: off`.
+
+The window works on a Mac and on Windows, if the server runs on the computer where you sit. Elsewhere, for example on Linux or
+over SSH, a tool that must ask does nothing in such an app, and the agent is told why. There are two ways on:
 
 - If the app itself asks before it uses a tool, set the action to `allow` and `web_caution.always` to `off`, and do not switch
   off the question in the app.
@@ -102,7 +107,7 @@ can be misled. The server cannot see what an agent reads on the web, so it is al
 | Capture a line, or add to today's daily note | Works, and the text gets the mark `from-web` |
 | Write in `Agent/` | Works, and the note gets the same mark |
 | Set a number, a date, yes or no, or a short word in a property, if no longer text is lost | Works as usual, if `actions` allows it |
-| Any other change | You are asked. In an app that cannot ask, it is refused |
+| Any other change | You are asked. If there is no way to ask you, it is refused |
 
 The question has a strong warning, "CAREFUL", for 15 minutes after the agent read a note from the web. The server knows such a
 note by its folder, a link in `source`, or a tag. Lists of notes and tasks leave these notes out, because their names are text
