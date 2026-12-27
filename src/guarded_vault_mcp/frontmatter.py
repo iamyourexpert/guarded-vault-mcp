@@ -94,13 +94,62 @@ def _entries(block: str) -> tuple[tuple[str, str], ...]:
             continue
         value, last = [k[3]], i + 20 if line[0] in " \t-{" else len(lines)
         for j in range(i + 1, min(last, len(lines))):
+            if not lines[j].strip() or lines[j].lstrip().startswith("#"):       # YAML looks past these too
+                continue
             if not lines[j].startswith((" ", "\t", "-")):
                 break
             value.append(lines[j])
         out.append((squash(k[2]), "\n".join(value)))
-    for name, value in (_parse(block) or {}).items():       # {a: b} on one line, escapes, and names in odd quotes
+    values = _parse(block)
+    if values is None:                      # an alias, a name that is there twice or is a number: other programs still read it
+        out.extend((squash(name), json.dumps(value, ensure_ascii=False)) for name, value in _nodes(block))
+    for name, value in (values or {}).items():              # {a: b} on one line, escapes, and names in odd quotes
         out.append((squash(name), json.dumps(shown(value), ensure_ascii=False)))
     return tuple(out)
+
+
+def readable(text: str) -> bool:
+    """False if the note has a block of properties that StrictLoader refuses, so that programs may differ about what it says."""
+    m = _BLOCK.match(lf(text).removeprefix("\ufeff"))
+    try:
+        return not m or len(m[1]) <= _MOST and (yaml.load(m[1], Loader=StrictLoader), True)[1]
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError, TypeError):
+        return False
+
+
+def nodes(text: str) -> tuple[tuple[str, str], ...]:
+    """(name, value as text) for each property as a program reads it that is less strict: aliases filled in, repeated names, any kind of name."""
+    m = _BLOCK.match(lf(text).removeprefix("\ufeff"))
+    return _nodes(m[1]) if m else ()
+
+
+@lru_cache(maxsize=2_000)
+def _nodes(block: str) -> tuple[tuple[str, str], ...]:
+    known: dict[int, str] = {}              # each node once, so that aliases of aliases take no time
+
+    def flat(node: yaml.Node) -> str:
+        if id(node) not in known:
+            known[id(node)] = ""            # a node that holds itself
+            parts = [node.value] if isinstance(node, yaml.ScalarNode) else (
+                flat(x) for n in node.value for x in (n if isinstance(n, tuple) else (n,)))
+            known[id(node)] = " ".join(parts)[:_MOST]
+        return known[id(node)]
+
+    try:
+        root = yaml.compose(block, Loader=yaml.SafeLoader) if len(block) <= _MOST else None
+        out, todo, done = [], [root] if root else [], set()
+        while todo:
+            node = todo.pop()
+            if id(node) in done or isinstance(node, yaml.ScalarNode):
+                continue
+            done.add(id(node))
+            for n in node.value:
+                if isinstance(n, tuple):
+                    out.append((flat(n[0]), flat(n[1])))
+                todo.extend(n if isinstance(n, tuple) else (n,))
+        return tuple(out)
+    except (yaml.YAMLError, ValueError, RecursionError):
+        return ()
 
 
 def words(value: str) -> list[str]:

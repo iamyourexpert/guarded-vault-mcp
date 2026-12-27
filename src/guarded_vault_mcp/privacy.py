@@ -6,6 +6,7 @@ import hashlib
 import re
 from typing import Optional
 
+from .frontmatter import lf
 from .policy import Policy
 
 _TOKENS = [
@@ -114,7 +115,7 @@ def find_secret(policy: Policy, text: str) -> Optional[str]:
     if key not in _KNOWN:
         if len(_KNOWN) >= _MOST_KNOWN:
             _KNOWN.clear()
-        _KNOWN[key] = _find(groups, password, text)
+        _KNOWN[key] = _find(groups, password, lf(text))      # the patterns know one kind of line end
     return _KNOWN[key]
 
 

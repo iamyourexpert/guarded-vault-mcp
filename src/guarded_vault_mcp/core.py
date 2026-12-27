@@ -640,6 +640,9 @@ class Vault:
         bad = active_content.problem(before, after, self._templates)
         if bad:
             raise Refused(f"active_content:{bad[0]}", bad[1])
+        if not fm.readable(after) and fm.readable(before):
+            raise Refused("bad_args", "the properties are not plain YAML. Write each name once, with no & or * references, "
+                                      "and put a value in quotes if it holds a colon and a space or starts with a sign")
         if find_secret(self.p, after) and not find_secret(self.p, before):
             raise Refused("secret", "with this edit the note would seem to hold a secret")
         if create:
