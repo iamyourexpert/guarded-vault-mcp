@@ -1,5 +1,15 @@
 # Changelog
 
+## Not released yet
+
+Security fixes. Everyone should update.
+
+- A folder or note with nearly the same name as an open one is not open too: a sign that only looks like a slash or a letter, or other
+  capitals on a computer that keeps both. The same is true for folders in `approval.no_question_in`.
+- A short note with many YAML references (`&` and `*`) can no longer fill the memory. Such a note is refused (`unclear_yaml`).
+- Images from the web are refused in more forms in Bases, diagrams and link cards: escapes, references, and addresses with one slash.
+- Private notes no longer change the order of a search or which other notes it finds.
+
 ## 0.1.2
 
 Security fixes. Everyone should update.
