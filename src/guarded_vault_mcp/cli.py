@@ -78,7 +78,10 @@ def _report(p: Policy) -> list[str]:
     if p["daily.template"] and p["daily.create_missing"]:
         try:
             now, rel = p.time(time.time()), p["daily.template"]
-            daily_template.fill((p["vault.folder"] / rel).read_text(encoding="utf-8"), now.date(), "x", now)
+            text = (p["vault.folder"] / rel).read_text(encoding="utf-8")
+            if access.closed_template(view, text):
+                raise ValueError("it is private, and the agent could read its text in the new note")
+            daily_template.fill(text, now.date(), "x", now)
         except (OSError, ValueError) as e:
             why = "it cannot be read" if isinstance(e, (OSError, UnicodeDecodeError)) else e
             notes.append(f"daily.template: {rel} cannot be used, so daily_log cannot make today's note: {why}")

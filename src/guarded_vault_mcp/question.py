@@ -114,9 +114,18 @@ def to_write(tool: str, rel: str, parts: Parts, most: int, *, web: str = "", new
     return Question("\n".join(lines) + "\n\n" + shown, code, size <= room, web)
 
 
-def to_read(what: str, rel: str = "") -> Question:
-    return Question(f"The agent wants to {what}" + (f" this note: {quote(rel)}." if rel else "."), hashlib.sha256(f"{what}\0{rel}".encode()).hexdigest())
+def _asked(text: str, *what: object) -> Question:
+    return Question(text, hashlib.sha256(json.dumps(what).encode()).hexdigest())
 
 
-def to_search(query: str) -> Question:
-    return Question(f"The agent wants to search your notes for: {quote(query)}.", hashlib.sha256(f"search\0{query}".encode("utf-8", "surrogatepass")).hexdigest())
+_WITH_WEB = " Also in notes from the web, and such text can mislead it."
+
+
+def to_read(what: str, rel: str = "", *, web: bool = False) -> Question:
+    return _asked(f"The agent wants to {what}" + (f" this note: {quote(rel)}." if rel else ".") + _WITH_WEB * web, what, rel, web)
+
+
+def to_search(query: str, folder: str = "", *, web: bool = False) -> Question:
+    """`folder` as it is in the vault, or "" for all notes."""
+    where = f" in the folder {quote(folder)}" if folder else ""
+    return _asked(f"The agent wants to search your notes{where} for: {quote(query)}." + _WITH_WEB * web, "search", query, folder, web)

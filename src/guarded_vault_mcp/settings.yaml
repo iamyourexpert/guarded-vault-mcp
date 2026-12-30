@@ -48,7 +48,7 @@ write:
   enabled: on                     # off: the agent can change nothing, whatever the list above says
   # if_note_changed: merge        # another device changed the note after the agent read it: merge small edits, or refuse
   # read_valid_minutes: 60        # how long a read counts for such a merge
-  # locked_sections: {Daily/: ["## Health"]}    # example. Headings that the agent may not change, by folder
+  # locked_sections: {Daily/: ["## Health"]}    # example. Headings that the agent may not change, by folder or note
 
 # Scripts and things that load from the web: the agent cannot add them or change them. It may copy a script that is in
 # a template exactly. The agent can never write in the template folder.
@@ -69,7 +69,7 @@ web_caution:
   # minutes: 15                   # after a note from the web
   # folders: [Clippings/]
   # properties: [source, source_url, clipped_from, clip_source]
-  # tags: [clipping, clippings, web-clip, webclip]
+  # tags: [clipping, clippings, web-clip, webclip]    # also clippings/recipes
   # still_allowed: [Agent/]       # changes here go on without a question, with the mark
   # still_allowed_tools: [capture, daily_log]   # these two also
   # other_writes: ask             # or refuse

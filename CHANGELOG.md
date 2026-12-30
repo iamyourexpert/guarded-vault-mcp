@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.2
+
+Security fixes. Everyone should update.
+
+- If `actions.read_note` is `ask` or `block`, an edit no longer tells the agent what is in a note that it did not read: no headings
+  after `capture` or `daily_log`, and no old values from `set_properties`.
+- The agent cannot change the note in `daily.template`. A harmless text there could become a script or an image from the web in the new
+  daily note. If the agent could write there before, look through your template once.
+- A private template is not used for a new daily note.
+- If a private folder is gone, the agent no longer gets its name.
+- `write.locked_sections` also works with one note, and not only with a folder.
+- The question for a search shows the folder. The questions for lists and searches say if notes from the web are in them.
+- While a note is saved, other users of the computer cannot read it, if they could not read it before.
+- A tag below a web tag, such as `clippings/recipes`, also means that a note is from the web.
+
 ## 0.1.1
 
 Security fixes. Everyone should update.
