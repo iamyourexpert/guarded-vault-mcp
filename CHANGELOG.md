@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.1.2
 
 Security fixes. Everyone should update.
 
