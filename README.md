@@ -144,7 +144,8 @@ If today's note is not there, `daily_log` makes it. Set `daily.template` to your
 The server fills in the date, the time and the title: the placeholders of Obsidian's own daily notes, and the Templater
 commands `tp.date.now`, `tp.date.tomorrow`, `tp.date.yesterday`, `tp.file.title` and `tp.file.cursor`. Names of days and months
 are in English. It runs nothing. If the template holds any other command, no note is made, and the agent asks you to open
-today's note in Obsidian. `check` tells you before that happens.
+today's note in Obsidian. The same happens if the template is private, because the agent could read its text in the new note.
+`check` tells you before that happens. The agent can never change the template.
 
 If two devices make the same note at the same time, your sync program may show a conflict. To switch this off, set
 `daily.create_missing: off`.

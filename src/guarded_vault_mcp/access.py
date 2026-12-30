@@ -1,7 +1,7 @@
 """What the agent may do with a folder or note: none, read or write. Every tool asks here.
 
 The closest folder in the settings decides; without one, access.default does. After that, everything can only make it
-stricter: a mark in the note, the template folder, a hidden folder, or a private folder that lost its name.
+stricter: a mark in the note, a template, a hidden folder, or a private folder that lost its name.
 """
 
 from __future__ import annotations
@@ -89,11 +89,13 @@ class View:
         if bare in rules:
             level = level.at_most(rules[bare][0], f"access.folders, {rules[bare][1]}")
         if self.missing and any(n > depth and path not in self.seen for n, path in enumerate(_parents(key), 1)):
-            level = level.at_most("none", f"{self.missing[0]} is protected but gone or empty, and this folder is new. "
-                                          "The owner must run check")
+            # The agent sees this text, so it does not name the protected folder. `check` does.
+            level = level.at_most("none", "a protected folder is gone or empty, and this folder is new. The owner must run check")
         template = norm_key(self.policy["content.template_folder"])
         if template and key.startswith(template + "/"):
             level = level.at_most("read", "content.template_folder")
+        if key == norm_key(self.policy["daily.template"]):      # filled in, a harmless text can become a script
+            level = level.at_most("read", "daily.template")
         if key.rsplit("/", 1)[-1] in AI_INSTRUCTION_FILES:
             level = level.at_most("read", "other AI tools obey files with this name")
         return level
@@ -101,6 +103,13 @@ class View:
     def can_write_somewhere(self) -> bool:
         return self.policy["access.default"] == "write" or any(
             level == "write" for level, _ in self.policy["access.folders"].values())
+
+
+def closed_template(view: View, text: str) -> bool:
+    """daily.template is private, and the agent could read its text in the new note. If access.default alone closes it, the
+    owner still chose it for this."""
+    level = view.level(view.policy["daily.template"])
+    return level.name == "none" and level.why != "access.default" or note_level(view.policy, text).name == "none"
 
 
 def _protected(policy: Policy) -> dict[str, str]:

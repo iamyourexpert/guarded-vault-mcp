@@ -154,6 +154,6 @@ def build(vault: core.Vault):
         "set_properties", "Change properties that a note already has. Pass path"
         + (", or day (YYYY-MM-DD) for a daily note" if p["daily.path"] else "")
         + ". Each change is {property, op, value}: set replaces the value and keeps its kind, add and remove take one item of "
-          "a list, and remove can also clear a single value. Returns old and new values.", changes=True)
+          "a list, and remove can also clear a single value. Returns old and new values if you have read the note or may read it without a question.", changes=True)
 
     return server

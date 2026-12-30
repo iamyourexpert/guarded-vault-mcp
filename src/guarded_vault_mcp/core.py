@@ -65,11 +65,13 @@ def _read(path: Path) -> str:
 
 
 def _write(path: Path, text: str) -> None:
-    tmp = path.with_name(f".{os.getpid()}.guarded.tmp")
+    tmp, old = path.with_name(f".{os.getpid()}.guarded.tmp"), path.exists()
     try:
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
+        tmp.unlink(missing_ok=True)             # one that a crash left would keep its own rights
+        # Until it has the rights of the note, only the owner can read it. A new note gets the usual rights.
+        with open(tmp, "w", encoding="utf-8", newline="", opener=files.private_open if old else None) as f:
             f.write(text)
-        if path.exists():
+        if old:
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
     finally:
@@ -180,11 +182,10 @@ class Vault:
         before = dict(self._reads), self._careful_until
         try:
             result, extra = run()
-            query = extra.pop("query", "")              # not for the log
+            asked = extra.pop("asked", None)            # not for the log
             if tool in READ_TOOLS and asks:
                 self._count(tool, only_check=True)
-                self._approve(question.to_search(query) if tool == "search" else question.to_read("read", result["path"]) if "path" in result else question.to_read(
-                    "see a list of your tasks" if tool == "tasks" else "see which notes changed lately"))
+                self._approve(asked or question.to_read("read", result["path"]))
             return result, extra
         except (_Planned, Refused) as e:
             # The agent got nothing, so nothing counts as read. Only the refusal of an edit can name parts of the note.
@@ -282,10 +283,10 @@ class Vault:
         if any(key == f or key.startswith(f + "/") for f in map(norm_key, self.p["web_caution.folders"])):
             return True
         names, mark = set(map(squash, self.p["web_caution.properties"])), squash(self.p["web_caution.mark"]) if marked else None
-        tags = {norm_key(t.lstrip("#")) for t in self.p["web_caution.tags"]}
+        tags = tuple(norm_key(t.lstrip("#")) + "/" for t in self.p["web_caution.tags"])      # clippings/recipes is one of clippings
         return any(name in names and re.search(r"https?://", value, re.I)
                    or name == mark and not {"false", "no", "off"} >= set(fm.words(value) or ["empty"])
-                   or name in ("tags", "tag") and tags & set(re.findall(r"[^\s,\[\]\"'#]+", norm_key(value)))
+                   or name in ("tags", "tag") and any(f"{t}/".startswith(tags) for t in re.findall(r"[^\s,\[\]\"'#]+", norm_key(value)))
                    for name, value in fm.entries(text))
 
     def _clearly_web(self, rel: str, text: str) -> bool:
@@ -340,6 +341,11 @@ class Vault:
         self._note_web(rel, text)
         self._reads[rel] = sha256(text), self.clock()
         return text
+
+    def _knows(self, rel: str, text: str) -> bool:
+        """The agent may read notes without a question, or it did read this one, as it is now. Only then can an answer about
+        an edit hold something from the note."""
+        return self.p["actions.read_note"] == "allow" or self._reads.get(rel, ("",))[0] == sha256(text)
 
     def _listed(self, rel: str, path: Path) -> Optional[str]:
         """The text of a note that may be in a list, or None. The same rules as `_text`."""
@@ -399,6 +405,10 @@ class Vault:
             self._note_web(rel, text)
         return not from_web
 
+    def _adds_web(self, from_web: bool) -> bool:
+        """The agent asks for notes from the web too. Without the caution, a list always holds them."""
+        return bool(from_web) and self.p["web_caution.enabled"]
+
     def search(self, query: str, folder: Optional[str] = None, limit: int = 10, from_web: bool = False) -> dict[str, Any]:
         def run():
             if not isinstance(query, str) or len(query) > word_search.MOST_QUERY:
@@ -451,7 +461,8 @@ class Vault:
             result = {"notes": out, "more": max(0, len(shown) - most), "left_out_from_web": len(ranked) - len(shown),
                       **({"in_no_note": none} if (none := [w.shown for n, w in enumerate(wanted) if not weight[n] and n not in plain]) else {}),
                       **({"only_names": True} if names_only else {})}
-            return result, {"results": len(out), "dropped": dropped, "web": len(ranked) - len(shown), "query": query}
+            return result, {"results": len(out), "dropped": dropped, "web": len(ranked) - len(shown),
+                            "asked": question.to_search(query, below, web=self._adds_web(from_web))}
         return self._call("search", run, folder or "")
 
     def _folder(self, folder: Any) -> str:
@@ -491,7 +502,8 @@ class Vault:
                 out.append({"path": rel, "modified": self.p.time(changed).isoformat(timespec="minutes")})
                 if len(out) >= most:
                     break
-            return {"notes": out, "left_out_from_web": web}, {"results": len(out), "dropped": dropped, "web": web}
+            asked = question.to_read("see which notes changed lately", web=self._adds_web(from_web))
+            return {"notes": out, "left_out_from_web": web}, {"results": len(out), "dropped": dropped, "web": web, "asked": asked}
         return self._call("recent", run)
 
     def tasks(self, status: Optional[str] = None, limit: int = 50, from_web: bool = False) -> dict[str, Any]:
@@ -515,7 +527,8 @@ class Vault:
                             **{k: fm.shown(values.get(k)) for k in self.p["tasks.show"]}})
                 if len(out) >= most:
                     break
-            return {"tasks": out, "left_out_from_web": web}, {"results": len(out), "dropped": dropped, "web": web}
+            asked = question.to_read("see a list of your tasks", web=self._adds_web(from_web))
+            return {"tasks": out, "left_out_from_web": web}, {"results": len(out), "dropped": dropped, "web": web, "asked": asked}
         return self._call("tasks", run)
 
     # -- writing ---------------------------------------------------------------------------------------------------
@@ -544,6 +557,7 @@ class Vault:
             raise Refused("not_found", f"{rel} does not exist")
         raw = None if create else _read(path)
         before = fm.lf(raw or base)
+        known = create and not base or self._knows(rel, raw or "")
         self._allow(rel, "write", access.note_level(self.p, before))
         if tool not in ("capture", "daily_log"):        # those two show the agent nothing of the note, unless they fail
             self._note_web(rel, before)
@@ -552,8 +566,9 @@ class Vault:
             after = edit(before)
         except Refused as r:                            # the reason can name headings or properties of the note
             self._note_web(rel, before)
-            if self._hidden(before) or self.p["actions.read_note"] != "allow" and rel not in self._reads:
-                raise Refused(r.reason, "the edit does not fit this note. The agent may not read the note, so ask the user what is in it") from None
+            if self._hidden(before) or not known and r.reason != "stale":
+                raise Refused(r.reason, "the edit does not fit this note. The agent has not read the note as it is now, or may not read it. "
+                                        "If you cannot read it, ask the user what is in it") from None
             raise
         after = fm.lf(after)
         careful = "" if self.p["web_caution.safe_values"] and harmless() else self._caution()
@@ -597,7 +612,7 @@ class Vault:
                 saved = ""                              # the write stands, and the log shows that the copy is missing
         out = {"path": rel, "changed": True, "undo": saved, **({"marked": mark} if mark else {})}
         self._reads.pop(rel, None)
-        if not self._hidden(after):                     # adding a line to a note is not a way to read it
+        if known and not self._hidden(after):           # adding a line to a note is not a way to read it
             self._reads[rel] = sha256(after), self.clock()
             out["sha256"] = sha256(after)
         return out
@@ -655,7 +670,7 @@ class Vault:
             raise Refused("locked_property", "the edit changes a property that the agent may not change (properties.locked, "
                                              "and the marks for private and web notes)")
         for folder, names in self.p["write.locked_sections"].items():
-            if norm_key(rel).startswith(folder + "/"):
+            if f"{norm_key(rel)}/".startswith(folder + "/"):        # a folder, or this note
                 keys = set(map(note_patch.heading_key, names))
                 kept = [[t[h.start:note_patch.section_end(t, h)].rstrip() for h in note_patch.headings(t)
                          if note_patch.heading_key(h.line) in keys] for t in (before, after)]
@@ -829,7 +844,10 @@ class Vault:
         text, template = "", self.p["daily.template"]
         if template:
             try:
-                text = fm.lf(daily_template.fill(_read(self._path(template)), day, Path(rel).stem, self.p.time(self.clock())))
+                raw = _read(self._path(template))
+                if access.closed_template(self.view, raw):
+                    raise Refused("no_access", "the template is private")
+                text = fm.lf(daily_template.fill(raw, day, Path(rel).stem, self.p.time(self.clock())))
             except (OSError, ValueError, Refused) as e:         # the owner sees the reason with check; it may quote the template
                 raise Refused("no_template", "today's note does not exist, and its template cannot be used here. "
                                              "Ask the user to open today's note in Obsidian first") from e
@@ -926,8 +944,11 @@ class Vault:
             values = [v for c in changes for v in (c["value"] if isinstance(c["value"], list) else [c["value"]])]
             sent = "\n".join([*(c["property"] for c in changes), *map(str, values)])
             report: dict[str, dict] = {}
+            known = False
 
             def edit(note: str) -> str:
+                nonlocal known
+                known = self._knows(rel, _read(self.p["vault.folder"] / rel))
                 if find_secret(self.p, note):           # the answer shows old values
                     raise Refused("secret", "the note is not served: it seems to hold a secret")
                 now = fm.properties(note)
@@ -950,7 +971,10 @@ class Vault:
             rel = path if path is not None else self.p.daily_note(self._day(day))
             result = self._change("set_properties", rel, sent, edit, harmless=lambda: self._harmless(values) and all(
                 len(str(r["old"] or "")) <= 20 for r in report.values()))
-            return self._done({k: v for k, v in {**result, "changes": report, "undo": result.get("undo", "")}.items() if k != "sha256"}, sent)
+            answer, log = self._done({k: v for k, v in {**result, "changes": report, "undo": result.get("undo", "")}.items() if k != "sha256"}, sent)
+            if not known:       # an old value, the rest of a list, or that nothing changed would all say what the note holds
+                answer = {"path": rel, "done": True, "values": "not shown, because the agent has not read this note as it is now"}
+            return answer, log
         return self._call("set_properties", run, path)
 
     @staticmethod

@@ -138,7 +138,8 @@ class NewDay(Real):
 
     def test_a_private_template_makes_no_open_note(self):
         self.template("---\nno_ai: true\n---\n")
-        self.refused("no_access", self.m.daily_log, "x")
+        self.refused("no_template", self.m.daily_log, "x")
+        self.assertFalse((self.root / DAILY).exists())
 
     def test_options(self):
         self.save(daily={**self.settings["daily"], "create_missing": False})
