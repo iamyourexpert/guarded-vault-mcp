@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, NamedTuple, Optional
@@ -61,6 +62,41 @@ def walk(root: Path, below: str = "") -> Iterator[tuple[str, list[str]]]:
         yield "" if rel == "." else rel, sorted(f for f in files if not f.startswith(".") and f.lower().endswith(".md"))
 
 
+def _nfc(name: str) -> str:
+    return unicodedata.normalize("NFC", name)
+
+
+def _on_disk(root: Path, shown: str) -> Optional[Path]:
+    """The folder or note that the owner means with a name in the settings: this name, or else the only one that differs just
+    by capitals. None if there are more. If there is none yet, the name as it is."""
+    at = root
+    for part in shown.split("/"):
+        if not os.path.lexists(at / part) and at.is_dir():
+            same = [e.name for e in os.scandir(at) if _nfc(e.name).casefold() == _nfc(part).casefold()]
+            if len(same) > 1:
+                return None
+            part = same[0] if same else part
+        at = at / part
+    return at
+
+
+def same_place(root: Path, shown: str, rel: str) -> bool:
+    """`rel`, from the vault or the agent, is what the owner means with `shown` in the settings. norm_key also takes names for
+    one that only look the same, or that differ by capitals where the disk keeps both. That is right to close a folder. To
+    open one, or to leave out a question, it must be this one."""
+    if _nfc(shown) == _nfc(rel):
+        return True
+    if _nfc(shown).casefold() != _nfc(rel).casefold():
+        return False
+    try:
+        if not os.path.lexists(root / rel):
+            return True
+        real = _on_disk(root, shown)
+        return real is not None and os.path.samefile(real, root / rel)
+    except OSError:
+        return False
+
+
 def _parents(key: str) -> list[str]:
     parts = key.split("/")
     return ["/".join(parts[:n]) for n in range(1, len(parts))]
@@ -84,7 +120,11 @@ class View:
         level, depth = Level(self.policy["access.default"], "access.default"), 0
         for n, path in enumerate([*_parents(key), key], 1):
             if path in rules:
-                level, depth = Level(rules[path][0], f"access.folders, {rules[path][1]}"), n
+                name, shown = rules[path]
+                if same_place(self.policy["vault.folder"], shown, "/".join(rel.split("/")[:n])):
+                    level, depth = Level(name, f"access.folders, {shown}"), n
+                else:                           # another folder with nearly the same name
+                    level = level.at_most(name, f"access.folders, {shown}")
         bare = key.removesuffix(".md")          # "Diary" in the settings also covers a note Diary.md, but never opens it
         if bare in rules:
             level = level.at_most(rules[bare][0], f"access.folders, {rules[bare][1]}")

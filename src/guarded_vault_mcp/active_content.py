@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import html
 import re
+import textwrap
 from collections import Counter
 from itertools import islice
 from typing import Callable, Iterable, Iterator, Optional
@@ -49,9 +50,11 @@ _QUERY_SAFE = _QUERY_WORDS | frozenset("""date dur contains icontains econtains 
     choice link dateformat durationformat striptime regextest regexmatch""".split())
 _QUERY_CALL = re.compile(r"([^\W\d][\w-]*)\s*\(")
 _QUERY_JOIN = re.compile(r"\+(?!\s*(?:\d|dur\(\s*(?:\"\"|\d[\w\s,.]*)\)))|[\])]\s*\(|//")    # a date plus 7 days is fine
+_ALIAS = re.compile(r"(?:^|[\s\[{,:?-])[&*][^\s&*=]", re.M)
+_BASE_KEYS = frozenset(("formulas", "summaries", "image"))
 _BASE_EMBED = re.compile(r"<[a-z/!\"']|!\[|\]\(|//|\b(?:image|html)\s*\(|\b(?:formulas|summaries|image)\b[\"']?\s*:", re.I)
-_DIAGRAM_LOADS = re.compile(r"\bimg\b[\"']?\s*:|themeCSS|\burl\s*\(|@import", re.I)
-_CARD_LOADS = re.compile(r"^(?![ \t>]*[\"']?url[\"']?\s*:)[^\n]*(?://|\\/)|dataviewjs", re.I | re.M)
+_DIAGRAM_LOADS = re.compile(r"\bimg\b[\"']?\s*:|&\S+\s+[\"']?img\b|themeCSS|\burl\s*\(|@import", re.I)
+_CARD_LOADS = re.compile(r"^(?![ \t>]*[\"']?url[\"']?\s*:)[^\n]*(?:[/\\]{2}|(?:https?|file):[^\s\"'])|dataviewjs", re.I | re.M)
 # Before its prefix, Dataview drops what JavaScript calls white space. That is \s and the unseen U+FEFF.
 _INLINE_QUERY = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[\s\ufeff>]*=(?!=)|"
                            r"(?P<block>^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*(?:```|~~~)[^\n]*\n(?:[ \t>]*+\n)*+)?^(?:[^\S\n]|[\ufeff>]|[-*+][ \t]|\d+[.)][ \t])*=(?!=)", re.M)
@@ -65,7 +68,8 @@ _KEY_NAMES = r"(?:excalidraw-onload-script|TQ_extra_instructions)\b[^\n]*(?:\n[ 
 _KEYS = re.compile(r"^[ \t]*[\"']?" + _KEY_NAMES, re.I | re.M)
 _ANY_KEYS = re.compile(_KEY_NAMES, re.I)
 _HEAD = re.compile(r"\ufeff?---[ \t]*\n.*?(?:^---[ \t]*$|\Z)", re.M | re.S)
-_ESCAPED = re.compile(r"\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8})|\n[ \t]*|/)", re.I)
+_ESCAPED = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|\n[ \t]*|([0abtnvfre \"/\\N_LP\t]))")
+_SHORT = dict(zip('0abtnvfre "/\\N_LP\t', '\0\a\b\t\n\v\f\r\x1b "/\\\x85\xa0\u2028\u2029\t'))      # all that YAML knows
 # A property that themes, plugins and card views show as a picture.
 _PICTURE_KEY = re.compile(r"(?<![\w-])(?:cover|banner|image|img|thumbnail|poster|photo|picture)[\w -]{0,20}[\"']?[ \t]*:"
                           r"([^\n]*(?:\n[ \t-]+[^\n]*)*)", re.I)
@@ -124,7 +128,46 @@ def _char(code: str) -> str:
 
 def _decoded(text: str) -> str:
     """Text in quotes as YAML reads it: escapes, and a line that goes on after a backslash."""
-    return _ESCAPED.sub(lambda m: _char(m[1] or m[2] or m[3]) if m[1] or m[2] or m[3] else "/" if m[0] == "\\/" else "", text)
+    return _ESCAPED.sub(lambda m: _char(m[1] or m[2] or m[3]) if m[1] or m[2] or m[3] else _SHORT[m[4]] if m[4] else "", text)
+
+
+def _readings(piece: str) -> set[str]:
+    """A code block with YAML in it, in the ways that a program can read it: as it is, without the signs of a quote, with its
+    escapes read once or twice (a text in a formula has its own), and as an address, where tabs and new lines do not count."""
+    bare = _QUOTED_LINE.sub("", piece)
+    once = _decoded(bare)
+    joined = _ESCAPED.sub(lambda m: "" if _decoded(m[0]) in "\t\n\r" else m[0], bare)
+    return {piece, bare, once, _decoded(once), html.unescape(once), _decoded(joined).replace("\t", "")}
+
+
+def _yaml_values(piece: str) -> Iterable[tuple[str, str]]:
+    """The names and values in a code block, with aliases filled in. If it cannot be read, but seems to hold aliases, another
+    program could still fill them in."""
+    lines = _QUOTED_LINE.sub("", piece).split("\n")[1:]
+    block = textwrap.dedent("\n".join(lines[:-1] if lines and _CLOSER.match(lines[-1]) else lines))
+    found = fm.block_nodes(block)
+    if found is None and _ALIAS.search(block):
+        raise fm.TooMuchText
+    return found or ()
+
+
+def _base_embeds(piece: str) -> bool:
+    return any(map(_BASE_EMBED.search, _readings(piece))) or any(
+        name.strip().lower() in _BASE_KEYS or _BASE_EMBED.search(value) for name, value in _yaml_values(piece))
+
+
+def _card_loads(piece: str) -> bool:
+    """Only the address of the card itself, `url`, is a link. An alias can bring it to another name."""
+    return any(map(_CARD_LOADS.search, _readings(piece))) or any(
+        name.strip().lower() != "url" and _web_value(value) for name, value in _yaml_values(piece))
+
+
+def _diagram_loads(piece: str) -> bool:
+    return any(_DIAGRAM_LOADS.search(x) for text in _readings(piece) for x in (text, html.unescape(text), _css_plain(text)))
+
+
+def _css_plain(text: str) -> str:
+    return _CSS_ESCAPE.sub(lambda m: _char(m[1]) if m[1] else m[2] or "", text)
 
 
 def _remote(address: str) -> bool:
@@ -176,12 +219,12 @@ def _fences(text: str) -> Iterator[Span]:
                 if _TASKS_CODE.search(piece):
                     yield "tasks_function", *span
             elif kind == "mermaid":
-                if _DIAGRAM_LOADS.search(html.unescape(_decoded(piece))):
+                if _diagram_loads(piece):
                     yield "remote_diagram", *span
             elif kind in ("cardlink", "embed", "leaflet", "chartsview"):
-                if _CARD_LOADS.search(_decoded(piece)):
+                if _card_loads(piece):
                     yield "remote_card", *span
-            elif _query_embeds(text[min(at[i + 1], span[1]):span[1]]) if kind == "dataview" else _BASE_EMBED.search(_decoded(piece)):
+            elif _query_embeds(text[min(at[i + 1], span[1]):span[1]]) if kind == "dataview" else _base_embeds(piece):
                 yield "query_embed", *span
         if end == len(lines) and kind == "dataviewjs":
             return                          # the rest of the note is in this piece
@@ -412,7 +455,7 @@ def _value_loads(tag: str, name: str, value: str) -> bool:
         return "//" in re.sub(r"[\t\n\r]", "", value)
     if name.removeprefix("xlink:") in ("href", "cite") and tag in ("a", "area", "blockquote", "q"):      # opens only with a click
         return bool(_SCRIPT_ADDRESS.match(re.sub(r"[\x00-\x20]", "", value).lower()))
-    plain = _CSS_ESCAPE.sub(lambda m: _char(m[1]) if m[1] else m[2] or "", value)
+    plain = _css_plain(value)
     if any(m[1].lower() not in _CSS_SAFE for m in _CSS_CALL.finditer(plain)):
         return True
     if name == "style":
@@ -449,7 +492,7 @@ def _tag_values(text: str) -> Iterator[str]:
 
 def _css_loads(tag: str) -> bool:
     """The style of a tag, after HTML codes and CSS escapes, calls something that can load."""
-    plain = _CSS_ESCAPE.sub(lambda m: _char(m[1]) if m[1] else m[2] or "", html.unescape(tag))
+    plain = _css_plain(html.unescape(tag))
     style = re.search(r"\bstyle\s*=", plain, re.I)
     return bool(style) and any(m[1].lower() not in _CSS_SAFE for m in _CSS_CALL.finditer(plain, style.end()))
 
@@ -512,6 +555,14 @@ def _loads(text: str) -> Counter[str]:
 def problem(before: str, after: str, trusted: Callable[[], Iterable[str]] = tuple) -> Optional[tuple[str, str]]:
     """Why the note may not change from `before` to `after`: (kind, message), or None.
     `trusted` gives the notes whose scripts may be copied; it is called only for a new script."""
+    try:
+        return _problem(before, after, trusted)
+    except fm.TooMuchText:
+        return "unclear_yaml", ("the properties or a code block of the note cannot be checked: too long, or with & and * references. "
+                                "Write each value in full, and leave the references out")
+
+
+def _problem(before: str, after: str, trusted: Callable[[], Iterable[str]]) -> Optional[tuple[str, str]]:
     old, new = scripts(before), scripts(after)
     added = new - old
     if old - new:

@@ -12,7 +12,7 @@ import re
 import unicodedata
 from datetime import date, datetime
 from functools import lru_cache
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Union
 
 import yaml
 
@@ -20,6 +20,7 @@ _HEAD = re.compile(r"---[ \t]*\n(.*?)(?:^---[ \t]*$|\Z)", re.M | re.S)
 _BLOCK = re.compile(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|\Z)", re.M | re.S)
 _LINE = re.compile(r"([ \t]*)(?:[-{][ \t]*)?[\"']?([^\s\"':#{\[][^\"':]{0,60}?)[\"']?[ \t]*:(.*)")     # also without a space after the colon
 _MOST = 65536               # characters of frontmatter that are parsed as YAML
+_MOST_FILLED = 8 * _MOST    # characters of all its values together, with aliases filled in
 KEY = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\Z")
 _YAML_WORDS = frozenset({"true", "false", "yes", "no", "on", "off", "y", "n", "null", "~"})
 # A string without quotes: letters, digits, spaces and _ . - / + only, so YAML cannot read it as structure.
@@ -30,8 +31,10 @@ BAD_CHAR = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 
 
 def norm_key(s: str) -> str:
-    """For comparing names: devices ignore capitals and may store letters with accents in two ways."""
-    return unicodedata.normalize("NFKC", s).casefold()
+    """For comparing names: devices ignore capitals and may store letters with accents in two ways. Names that only look the
+    same are one here too, so a match may close something, and access.same_place says if it may open something. A sign that
+    looks like a slash does not start a new folder."""
+    return "/".join(unicodedata.normalize("NFKC", part).casefold().replace("/", "\u2044") for part in s.split("/"))
 
 
 def squash(name: str) -> str:
@@ -41,6 +44,11 @@ def squash(name: str) -> str:
 
 def lf(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class TooMuchText(Exception):
+    """A few lines of YAML, with aliases of aliases, that stand for a very long text. Nobody can check it, so the call stops.
+    Not a ValueError: that would count as properties that just cannot be read."""
 
 
 class StrictLoader(yaml.SafeLoader):
@@ -102,7 +110,7 @@ def _entries(block: str) -> tuple[tuple[str, str], ...]:
         out.append((squash(k[2]), "\n".join(value)))
     values = _parse(block)
     if values is None:                      # an alias, a name that is there twice or is a number: other programs still read it
-        out.extend((squash(name), json.dumps(value, ensure_ascii=False)) for name, value in _nodes(block))
+        out.extend((squash(name), json.dumps(value, ensure_ascii=False)) for name, value in _nodes(block) or ())
     for name, value in (values or {}).items():              # {a: b} on one line, escapes, and names in odd quotes
         out.append((squash(name), json.dumps(shown(value), ensure_ascii=False)))
     return tuple(out)
@@ -120,19 +128,47 @@ def readable(text: str) -> bool:
 def nodes(text: str) -> tuple[tuple[str, str], ...]:
     """(name, value as text) for each property as a program reads it that is less strict: aliases filled in, repeated names, any kind of name."""
     m = _BLOCK.match(lf(text).removeprefix("\ufeff"))
-    return _nodes(m[1]) if m else ()
+    return _nodes(m[1]) or () if m else ()
 
 
-@lru_cache(maxsize=2_000)
-def _nodes(block: str) -> tuple[tuple[str, str], ...]:
+def block_nodes(block: str) -> Optional[tuple[tuple[str, str], ...]]:
+    """The same for YAML in a code block, or None if it is not YAML."""
+    if len(block) > _MOST:
+        raise TooMuchText
+    return _nodes(block)
+
+
+def _nodes(block: str) -> Optional[tuple[tuple[str, str], ...]]:
+    found = _filled(block)
+    if isinstance(found, str):
+        raise TooMuchText
+    return found
+
+
+@lru_cache(maxsize=200)
+def _filled(block: str) -> Union[tuple[tuple[str, str], ...], str, None]:
+    """The names and values, None if it is not YAML, or "too much". That is kept too, so that one odd note does not slow each search."""
     known: dict[int, str] = {}              # each node once, so that aliases of aliases take no time
+    filled = 0
+
+    def count(text: str) -> str:
+        nonlocal filled
+        filled += len(text)
+        if filled > _MOST_FILLED:
+            raise TooMuchText
+        return text
 
     def flat(node: yaml.Node) -> str:
         if id(node) not in known:
             known[id(node)] = ""            # a node that holds itself
-            parts = [node.value] if isinstance(node, yaml.ScalarNode) else (
-                flat(x) for n in node.value for x in (n if isinstance(n, tuple) else (n,)))
-            known[id(node)] = " ".join(parts)[:_MOST]
+            parts, room = [], _MOST
+            for part in [node.value] if isinstance(node, yaml.ScalarNode) else (
+                    flat(x) for n in node.value for x in (n if isinstance(n, tuple) else (n,))):
+                parts.append(part[:room])
+                room -= len(part) + 1
+                if room <= 0:               # before the text is put together, or it can take all memory
+                    break
+            known[id(node)] = count(" ".join(parts))
         return known[id(node)]
 
     try:
@@ -145,11 +181,13 @@ def _nodes(block: str) -> tuple[tuple[str, str], ...]:
             done.add(id(node))
             for n in node.value:
                 if isinstance(n, tuple):
-                    out.append((flat(n[0]), flat(n[1])))
+                    out.append((count(flat(n[0])), count(flat(n[1]))))
                 todo.extend(n if isinstance(n, tuple) else (n,))
         return tuple(out)
+    except TooMuchText:
+        return "too much"
     except (yaml.YAMLError, ValueError, RecursionError):
-        return ()
+        return None
 
 
 def words(value: str) -> list[str]:

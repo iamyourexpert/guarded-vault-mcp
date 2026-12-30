@@ -21,6 +21,7 @@ import unicodedata
 from collections import Counter
 from datetime import date, datetime
 from fnmatch import fnmatchcase
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -165,6 +166,11 @@ class Vault:
             self._save_caution()
             self._audit(tool, "refused", r.reason, path)
             raise
+        except fm.TooMuchText:
+            self._save_caution()
+            self._audit(tool, "refused", "unclear_yaml", path)
+            raise Refused("unclear_yaml", "the properties of this note cannot be checked: with their & and * references filled in, "
+                                          "they are too long. The owner can write them in full") from None
         except Exception as e:                      # the text of an error may hold note text
             self._audit(tool, "error", type(e).__name__, path)
             raise Refused("error", f"{tool} failed ({type(e).__name__})") from None
@@ -432,7 +438,9 @@ class Vault:
                 if hit:
                     seen.append((hit, rel, path))
             # Common words are judged by some notes that the agent may see: a word in hidden notes must not show in the answer.
-            some = {rel for rel, path in places[::len(places) // 150 + 1] if self._listed(rel, path) is not None}
+            # Which ones, and how many notes there are, must not depend on the hidden ones either.
+            mixed = sorted(places, key=lambda p: sha256(p[0]))
+            some = {rel for rel, _ in islice((p for p in mixed if self._listed(*p) is not None), 150)}
             plain = word_search.common([hit for hit, rel, _ in seen if rel in some], len(some), len(wanted))
             hits = []
             for hit, rel, path in seen:
@@ -443,7 +451,7 @@ class Vault:
                     dropped += 1
                     continue
                 hits.append((hit, rel, path, path.stat().st_mtime, self._starts_caution(rel, text)))
-            weight = [0.0 if n in plain else w for n, w in enumerate(word_search.weights((h[0] for h in hits), len(places), len(wanted)))]
+            weight = [0.0 if n in plain else w for n, w in enumerate(word_search.weights((h[0] for h in hits), max(len(some), len(hits)), len(wanted)))]
             ranked = sorted(((s, changed, rel, path, hit, web) for hit, rel, path, changed, web in hits
                              if (s := word_search.score(hit, weight))), key=lambda r: (-r[0], -r[1], r[2]))
             shown = [r for r in ranked if from_web or not r[-1]]
@@ -618,7 +626,9 @@ class Vault:
         return out
 
     def _in(self, rel: str, option: str) -> bool:
-        return any(norm_key(rel).startswith(norm_key(f) + "/") for f in self.p[option])
+        """In a folder where the owner is asked less, so it must be that folder and not one with nearly the same name."""
+        return any(norm_key(rel).startswith(norm_key(f) + "/") and access.same_place(
+            self.p["vault.folder"], f, "/".join(rel.split("/")[:f.count("/") + 1])) for f in self.p[option])
 
     def _tagged(self, text: str) -> str:
         """Text for the inbox or the daily note with the web mark at its end, or in front if something in it could hide the end."""

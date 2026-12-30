@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import __version__, access, core, daily_template, setup, window
-from .frontmatter import norm_key
+from .frontmatter import TooMuchText, norm_key
 from .policy import ENV, Policy, PolicyError, PolicyFile
 from .privacy import find_secret
 from .question import plain
@@ -110,7 +110,10 @@ def _check(p: Policy, note: Optional[str], confirm: bool) -> int:
             raise PolicyError(e.message) from None
         level = vault.view.level(note)
         if path.is_file():
-            inside = access.note_level(p, path.read_text(encoding="utf-8"))
+            try:
+                inside = access.note_level(p, path.read_text(encoding="utf-8"))
+            except TooMuchText:
+                inside = access.Level("none", "its properties cannot be checked: too long with their & and * references filled in")
             level = level.at_most(inside.name, inside.why)
             if found := find_secret(p, path.read_text(encoding="utf-8")):
                 level = level.at_most("none", f"it seems to hold a secret: {found}")
